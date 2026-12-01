@@ -149,7 +149,7 @@ function showConfig(k){
     if(k==='entrega'){ renderBairros(); carregarConfigEntrega(); }
   } else {
     if(k==='impressao'){ carregarImpressoras(); carregarManifestoApp(); }
-    if(k==='whatsapp'){ carregarBots(); carregarChaveGemini(); carregarManifestoBot(); carregarAvisosWhatsApp(); carregarBoasVindasWhatsApp(); }
+    if(k==='whatsapp'){ carregarBots(); carregarChaveGemini(); carregarManifestoBot(); carregarAvisosWhatsApp(); carregarBoasVindasWhatsApp(); carregarFotoCardapio(); }
     const pg=document.getElementById('cfg-'+k)||document.getElementById('inner-'+k);
     if(pg) pg.classList.add('active');
   }
@@ -1634,6 +1634,79 @@ function salvarBoasVindasWhatsApp(){
   db.collection('config').doc('operacao').set({boasVindasWhatsApp:{on, texto}},{merge:true})
     .then(()=>showToast(on?'✅ Boas-vindas salvas — o atendente passa a usar na hora':'✅ Boas-vindas desligadas','tok-ok'))
     .catch(e=>showToast('⚠️ '+(e.message||'Erro ao salvar'),'tok-err'));
+}
+
+// Foto do cardápio que o atendente manda no WhatsApp (bot-whatsapp/cardapio.js
+// lê config/cardapioFoto). Doc só dela: o site do cliente lê config/operacao
+// e não pode baixar essa imagem a cada visita. Limite do Firestore: 1MB por doc.
+const FOTO_CARDAPIO_MAX=900000;   // tamanho do dataURL, com folga pro resto do doc
+function pintarFotoCardapio(d){
+  const img=document.getElementById('cardapio-foto-preview');
+  const info=document.getElementById('cardapio-foto-info');
+  const rm=document.getElementById('cardapio-foto-remover');
+  if(!img) return;
+  if(d && d.src){
+    img.src=d.src; img.style.display='block'; rm.style.display='';
+    const em=d.atualizadoEm&&d.atualizadoEm.toDate?d.atualizadoEm.toDate().toLocaleString('pt-BR',{dateStyle:'short',timeStyle:'short'}):'';
+    info.textContent=`${d.largura||'?'}×${d.altura||'?'} · ${Math.round(d.src.length*3/4/1024)} KB${em?' · enviada em '+em:''}`;
+  } else {
+    img.removeAttribute('src'); img.style.display='none'; rm.style.display='none';
+    info.textContent='Nenhuma foto cadastrada.';
+  }
+}
+function carregarFotoCardapio(){
+  db.collection('config').doc('cardapioFoto').get()
+    .then(d=>pintarFotoCardapio(d.exists?d.data():null)).catch(()=>{});
+}
+// Cardápio tem letra miúda: lado maior até 2000px e qualidade alta, baixando
+// até caber no doc (o 700px das fotos dos produtos deixaria ilegível).
+function comprimirFotoCardapio(file){
+  return new Promise((ok,erro)=>{
+    const reader=new FileReader();
+    reader.onerror=()=>erro(new Error('Não consegui ler o arquivo'));
+    reader.onload=ev=>{
+      const img=new Image();
+      img.onerror=()=>erro(new Error('Esse arquivo não é uma imagem'));
+      img.onload=()=>{
+        let lado=2000;
+        for(let t=0;t<12;t++){
+          const esc=Math.min(1,lado/Math.max(img.width,img.height));
+          const w=Math.round(img.width*esc), h=Math.round(img.height*esc);
+          const cv=document.createElement('canvas'); cv.width=w; cv.height=h;
+          const ctx=cv.getContext('2d');
+          ctx.fillStyle='#fff'; ctx.fillRect(0,0,w,h);           // PNG transparente não vira fundo preto
+          ctx.drawImage(img,0,0,w,h);
+          for(const q of [0.9,0.82,0.74,0.66]){
+            const src=cv.toDataURL('image/jpeg',q);
+            if(src.length<=FOTO_CARDAPIO_MAX) return ok({src,largura:w,altura:h});
+          }
+          lado=Math.round(lado*0.85);
+        }
+        erro(new Error('Imagem grande demais, mesmo comprimida'));
+      };
+      img.src=ev.target.result;
+    };
+    reader.readAsDataURL(file);
+  });
+}
+async function enviarFotoCardapio(input){
+  const file=input.files&&input.files[0];
+  input.value='';
+  if(!file) return;
+  showToast('⏳ Preparando a foto...','tok-ok');
+  try{
+    const f=await comprimirFotoCardapio(file);
+    const doc={...f, atualizadoEm:firebase.firestore.FieldValue.serverTimestamp()};
+    await db.collection('config').doc('cardapioFoto').set(doc);
+    pintarFotoCardapio({...f, atualizadoEm:null});
+    showToast('✅ Foto do cardápio salva — o atendente já manda essa','tok-ok');
+  }catch(e){ showToast('⚠️ '+(e.message||'Erro ao salvar a foto'),'tok-err'); }
+}
+function removerFotoCardapio(){
+  if(!confirm('Remover a foto do cardápio? O atendente volta a responder só em texto.')) return;
+  db.collection('config').doc('cardapioFoto').delete()
+    .then(()=>{ pintarFotoCardapio(null); showToast('✅ Foto removida','tok-ok'); })
+    .catch(e=>showToast('⚠️ '+(e.message||'Erro ao remover'),'tok-err'));
 }
 
 // Link e versão vêm do manifesto publicado junto do .zip (download/bot-whatsapp.json).

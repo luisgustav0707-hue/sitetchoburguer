@@ -41,6 +41,7 @@ const ESQUEMA = {
       enum: ['conversar', 'mostrar_resumo', 'confirmar', 'cancelar', 'atendente', 'nao_entendi'],
       description: 'conversar = continuar montando/tirando dúvida; mostrar_resumo = já tem tudo do pedido (ou o cliente pediu pra ver o resumo); confirmar = cliente disse sim ao RESUMO PENDENTE; cancelar = cliente desistiu do pedido; atendente = quer falar com uma pessoa, reclamação ou assunto fora de pedido; nao_entendi = não deu pra entender a mensagem.',
     },
+    enviar_cardapio: { type: 'boolean', description: 'true SÓ na mensagem em que o cliente pede pra ver o cardápio/menu (o sistema manda a foto do cardápio). Nas outras, false.' },
     pedido: {
       type: 'object',
       description: 'O pedido COMPLETO como está agora (não só a mudança). Use os ids do cardápio.',
@@ -88,7 +89,7 @@ const ESQUEMA = {
       required: ['lanches', 'extras', 'tipo', 'nome', 'bairro', 'rua', 'numero', 'complemento', 'cidade', 'pagamento', 'troco', 'obs'],
     },
   },
-  required: ['transcricao', 'resposta', 'acao', 'pedido'],
+  required: ['transcricao', 'resposta', 'acao', 'enviar_cardapio', 'pedido'],
 };
 
 // Cardápio de AGORA em texto, só com o que dá pra vender.
@@ -162,6 +163,9 @@ REGRAS:
 - Com PIX AGUARDANDO PAGAMENTO: o pedido só vai pra cozinha quando o pagamento cair, e o sistema avisa o cliente sozinho. Não diga que o pedido foi confirmado nem que o pagamento caiu. Se o cliente disser que pagou, diga que assim que cair você confirma aqui. Se ele pedir o código de novo, use acao "confirmar" com o mesmo pedido. Se ele quiser mudar o pedido ou a forma de pagamento, atualize o pedido normalmente (o sistema cancela o Pix).
 - CUPOM DE DESCONTO (inclusive o que a loja mandou numa promoção desta conversa): por aqui não dá pra aplicar. Diga, com simpatia, que o cupom vale no site ${CD.SITE}/cliente/ (é só colar o código no carrinho) e, se o cliente preferir pedir por aqui, siga o pedido normalmente sem o desconto. Nunca dê desconto por conta própria.
 - Se o cliente não quiser mais receber promoções, diga que é só responder SAIR (sozinho, numa mensagem).
+- ${CD.fotoCardapio()
+    ? 'FOTO DO CARDÁPIO: quando o cliente pedir o cardápio/menu ou perguntar o que tem, marque enviar_cardapio=true: o sistema manda a foto com a sua "resposta" de legenda. Então NÃO liste o cardápio em texto; responda curto (ex.: "Olha nosso cardápio 👇 O que vai querer?"). Se a foto e o CARDÁPIO DE AGORA discordarem em preço ou item, vale o CARDÁPIO DE AGORA.'
+    : 'enviar_cardapio: sempre false (a loja não tem foto do cardápio).'}
 
 ${conhecido}
 

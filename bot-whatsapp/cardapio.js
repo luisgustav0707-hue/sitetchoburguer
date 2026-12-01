@@ -23,6 +23,7 @@ const TZ = 'America/Sao_Paulo';
 let base = null;          // TCHO de shared/dados.js
 let docs = {};            // cardapio/* → data()
 let operacao = {};        // config/operacao
+let foto = null;          // config/cardapioFoto → { mime, base64 } (foto que vai no WhatsApp)
 let pronto = false;
 let C = null;             // cardápio montado (cache; refeito quando algo muda)
 const esperando = [];
@@ -165,6 +166,13 @@ function modalidades() {
   return { delivery: operacao.deliveryAtivo !== false, retirada: operacao.retiradaAtiva !== false };
 }
 function pagamentoOnlineAtivo() { return operacao.pagamentoOnline === true; }
+// Foto do cardápio subida no painel (Configurações → WhatsApp). null = não tem.
+function fotoCardapio() { return foto; }
+// dataURL do painel ("data:image/jpeg;base64,...") → { mime, base64 }.
+function lerFoto(d) {
+  const m = /^data:(image\/[a-z0-9.+-]+);base64,([A-Za-z0-9+/=]+)$/i.exec(String((d && d.src) || ''));
+  return m && m[2].length > 100 ? { mime: m[1].toLowerCase(), base64: m[2] } : null;
+}
 
 // ── BAIRROS (mesma comparação de normBairro/matchBairro do cliente) ──
 function normBairro(s) {
@@ -200,16 +208,22 @@ function iniciar(db) {
     C = null; chegouOperacao = true;
     talvezPronto();
   }, (e) => console.error('[cardapio] listener operacao:', e.message));
+
+  // Doc separado (a imagem é grande): não segura o "pronto" do cardápio.
+  db.collection('config').doc('cardapioFoto').onSnapshot((d) => {
+    foto = d.exists ? lerFoto(d.data()) : null;
+  }, (e) => console.error('[cardapio] listener foto:', e.message));
 }
 function aguardarPronto() { return pronto ? Promise.resolve() : new Promise((r) => esperando.push(r)); }
 
 // Só para teste: monta o cardápio a partir de dados prontos, sem Firestore.
-function _carregarParaTeste(tcho, docsTeste, operacaoTeste) {
+function _carregarParaTeste(tcho, docsTeste, operacaoTeste, fotoTeste) {
   base = JSON.parse(JSON.stringify(tcho)); docs = docsTeste || {}; operacao = operacaoTeste || {};
+  foto = fotoTeste ? lerFoto(fotoTeste) : null;
   C = null; pronto = true;
 }
 
 module.exports = {
   iniciar, aguardarPronto, cardapio, lojaAberta, textoHorario, modalidades,
-  pagamentoOnlineAtivo, acharBairro, normBairro, SITE, TZ, _carregarParaTeste,
+  pagamentoOnlineAtivo, fotoCardapio, acharBairro, normBairro, SITE, TZ, _carregarParaTeste,
 };

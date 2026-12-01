@@ -20,6 +20,7 @@ const { montarTexto } = require('./avisos');
 const { criarPix } = require('./pix');
 
 const AVISO_FECHADO_MS = 30 * 60000;   // não repete o "estamos fechados" a cada mensagem
+const FOTO_REPETE_MS = 2 * 60000;       // a IA marcou de novo logo em seguida: não manda a foto duas vezes
 
 const MSG = {
   erroIA: 'Opa, deu um probleminha aqui 😅 Pode mandar de novo?',
@@ -38,7 +39,11 @@ const MSG = {
   pixJaPago: 'Opa, o seu Pix já tinha caído aqui, então o pedido foi pra cozinha do jeito que estava 🔥 Se precisar mudar alguma coisa, me fala que eu chamo alguém da equipe.',
   pixNaoCancelou: 'Não consegui cancelar o Pix agora 😕 Se você já pagou, fica tranquilo que eu confirmo aqui. Se ainda não pagou, não pague aquele código e me manda a mensagem de novo daqui a pouco.',
   semPromo: 'Pronto! Você não vai mais receber promoções da Tcho Burguer por aqui 👍 Se quiser pedir, é só chamar!',
+  fotoCardapio: '📋 Nosso cardápio 👆',
 };
+
+// Com a loja fechada a IA não roda: o pedido do cardápio é reconhecido aqui.
+const PEDE_CARDAPIO = /\b(cardapio|menu)\b/;
 
 // "SAIR" das promoções (campanhas.js põe "responda SAIR" em toda mensagem de
 // campanha). A mensagem inteira tem que ser o pedido: "sair pra buscar" não entra.
@@ -85,6 +90,18 @@ function criarAtendente({ db, FieldValue, ia, enviar, enviarImagem, chamar, arqu
   async function responder(c, texto) {
     CONV.registrar(c, 'bot', texto);
     await enviar(c.chatId, texto);
+  }
+
+  // Foto do cardápio (painel → Configurações → WhatsApp) com a legenda.
+  // false = não tem foto (ou acabou de mandar): quem chamou responde em texto.
+  async function mandarFotoCardapio(c, legenda) {
+    const foto = CD.fotoCardapio();
+    if (!foto || !enviarImagem || Date.now() - (c.fotoCardapioEm || 0) < FOTO_REPETE_MS) return false;
+    c.fotoCardapioEm = Date.now();
+    CONV.registrar(c, 'bot', `(foto do cardápio) ${legenda}`);
+    await enviarImagem(c.chatId, foto.base64, legenda, { mime: foto.mime, nome: 'cardapio.jpg' });
+    log(c.chatId, c.numero, '📋 foto do cardápio enviada');
+    return true;
   }
 
   // Uma coisa por vez por cliente: mensagens dele e avisos do Pix não se atropelam.
@@ -326,12 +343,16 @@ function criarAtendente({ db, FieldValue, ia, enviar, enviarImagem, chamar, arqu
     // Loja fechada ou sem nenhuma modalidade: avisa (no máximo a cada 30 min) e não aceita pedido.
     const mod = CD.modalidades();
     if (!CD.lojaAberta() || (!mod.delivery && !mod.retirada)) {
-      if (Date.now() - c.avisoFechadoEm > AVISO_FECHADO_MS) {
+      const msg = !CD.lojaAberta()
+        ? `Oi! 😊 No momento estamos fechados. Nosso horário: ${CD.textoHorario()}. Te esperamos! 🍔`
+        : MSG.semPedidos;
+      const pediuCardapio = m.tipo === 'texto' && PEDE_CARDAPIO.test(semAcento(m.texto));
+      if (pediuCardapio && await mandarFotoCardapio(c, msg)) {
         c.avisoFechadoEm = Date.now();
         c.resumo = null;
-        const msg = !CD.lojaAberta()
-          ? `Oi! 😊 No momento estamos fechados. Nosso horário: ${CD.textoHorario()}. Te esperamos! 🍔`
-          : MSG.semPedidos;
+      } else if (Date.now() - c.avisoFechadoEm > AVISO_FECHADO_MS) {
+        c.avisoFechadoEm = Date.now();
+        c.resumo = null;
         await responder(c, msg);
       }
       log(m.chatId, c.numero, '(loja fechada — não aceita pedido)');
@@ -393,6 +414,11 @@ function criarAtendente({ db, FieldValue, ia, enviar, enviarImagem, chamar, arqu
       }
     }
 
+    // Pediu o cardápio: a foto vai junto. Conversando, a resposta da IA é a
+    // legenda; nos outros caminhos a foto vai antes, com legenda fixa.
+    const querFoto = r.enviar_cardapio === true && r.acao !== 'atendente' && r.acao !== 'nao_entendi';
+    if (querFoto && r.acao !== 'conversar') await mandarFotoCardapio(c, MSG.fotoCardapio);
+
     switch (r.acao) {
       case 'atendente':
         await responder(c, MSG.atendente);
@@ -422,6 +448,7 @@ function criarAtendente({ db, FieldValue, ia, enviar, enviarImagem, chamar, arqu
         if (c.resumo && JSON.stringify(v.rascunho) !== c.resumo.chave) c.resumo = null;   // mudou → precisa de resumo novo
         let texto = [prefixo, r.resposta || 'Me conta o que vai querer 😊'].filter(Boolean).join('\n\n');
         if (v.indisponiveis.length) texto += `\n\n😕 Só avisando: não temos agora ${v.indisponiveis.join(', ')}.`;
+        if (querFoto && await mandarFotoCardapio(c, texto)) return;
         await responder(c, texto);
       }
     }
@@ -461,4 +488,4 @@ function criarAtendente({ db, FieldValue, ia, enviar, enviarImagem, chamar, arqu
   return { receber, humanoRespondeu, pausarAposAviso, retomarPix, campanhaEnviada, ocioso };
 }
 
-module.exports = { criarAtendente, SIM, PAGUEI, PEDE_PIX, SAIR, querSair, semAcento, MSG };
+module.exports = { criarAtendente, SIM, PAGUEI, PEDE_PIX, SAIR, PEDE_CARDAPIO, querSair, semAcento, MSG };

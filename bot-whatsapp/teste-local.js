@@ -12,7 +12,7 @@ const os = require('os');
 const CD = require('./cardapio');
 const PED = require('./pedido');
 const CONV = require('./conversas');
-const { criarAtendente, PAGUEI, PEDE_PIX, semAcento } = require('./atendente');
+const { criarAtendente, PAGUEI, PEDE_PIX, PEDE_CARDAPIO, semAcento, MSG } = require('./atendente');
 const { criarPix } = require('./pix');
 
 // ── Firestore de mentira ────────────────────────────────────────
@@ -563,6 +563,68 @@ async function caso(nome, fn) {
     ['o pix não funcionou', 'pix ou dinheiro?'].forEach((x) => assert.ok(!PEDE_PIX.test(t(x)), x));
     CD._carregarParaTeste(TCHO, DOCS(), ABERTA);
     try { fs.unlinkSync(arqPix); } catch (e) {}
+  });
+
+  await caso('foto do cardápio: IA pede → foto com a resposta de legenda; sem foto → texto; loja fechada → foto + horário', async () => {
+    const fotos = [];
+    const atFoto = criarAtendente({
+      db, FieldValue: fakeFieldValue, ia: iaFake,
+      enviar: async (chatId, texto) => enviadas.push({ chatId, texto }),
+      enviarImagem: async (chatId, b64, texto, opc) => { fotos.push({ chatId, b64, texto, opc }); enviadas.push({ chatId, texto, imagem: b64 }); },
+    });
+    const falaFoto = (chatId, texto) => atFoto.receber({ chatId, numero: '5531977776666', tipo: 'texto', texto });
+    const FOTO = { src: 'data:image/jpeg;base64,' + 'B'.repeat(200) };
+
+    // Sem foto cadastrada: a IA nem é orientada a pedir, e se pedir vai só texto.
+    CD._carregarParaTeste(TCHO, DOCS(), ABERTA);
+    assert.match(require('./ia').instrucoes({ historico: [], rascunho: {} }), /enviar_cardapio: sempre false/);
+    roteiro.push({ transcricao: '', acao: 'conversar', enviar_cardapio: true, resposta: 'Temos X-Salada, X-Bacon...', pedido: pedidoBase({}) });
+    await falaFoto('fc1@c.us', 'qual o cardápio?');
+    assert.strictEqual(fotos.length, 0);
+    assert.strictEqual(ultima('fc1@c.us'), 'Temos X-Salada, X-Bacon...');
+
+    // Com foto: uma imagem, legenda = resposta da IA, sem texto separado.
+    CD._carregarParaTeste(TCHO, DOCS(), ABERTA, FOTO);
+    assert.match(require('./ia').instrucoes({ historico: [], rascunho: {} }), /FOTO DO CARDÁPIO/);
+    const antes = enviadas.filter((e) => e.chatId === 'fc2@c.us').length;
+    roteiro.push({ transcricao: '', acao: 'conversar', enviar_cardapio: true, resposta: 'Olha nosso cardápio 👇 O que vai querer?', pedido: pedidoBase({}) });
+    await falaFoto('fc2@c.us', 'me manda o cardápio');
+    assert.strictEqual(fotos.length, 1);
+    assert.deepStrictEqual(fotos[0].opc, { mime: 'image/jpeg', nome: 'cardapio.jpg' });
+    assert.strictEqual(fotos[0].b64, 'B'.repeat(200));
+    assert.strictEqual(fotos[0].texto, 'Olha nosso cardápio 👇 O que vai querer?');
+    assert.strictEqual(enviadas.filter((e) => e.chatId === 'fc2@c.us').length, antes + 1, 'só a foto, sem texto repetido');
+
+    // A IA marcou de novo logo em seguida: não repete a foto.
+    roteiro.push({ transcricao: '', acao: 'conversar', enviar_cardapio: true, resposta: 'Qual vai ser?', pedido: pedidoBase({}) });
+    await falaFoto('fc2@c.us', 'cardápio');
+    assert.strictEqual(fotos.length, 1);
+    assert.strictEqual(ultima('fc2@c.us'), 'Qual vai ser?');
+
+    // Conversa normal: sem foto.
+    roteiro.push({ transcricao: '', acao: 'conversar', enviar_cardapio: false, resposta: 'Show!', pedido: pedidoBase({}) });
+    await falaFoto('fc3@c.us', 'quero um lanche');
+    assert.strictEqual(fotos.length, 1);
+
+    // Outro caminho (resumo): foto antes, com legenda fixa, e o resumo depois.
+    roteiro.push({ transcricao: '', acao: 'mostrar_resumo', enviar_cardapio: true, resposta: '', pedido: pedidoBase({ lanches: [lanche({ ponto: 'ap', sache: 'sn' })], tipo: 'retirada', nome: 'Lu', pagamento: 'dinheiro' }) });
+    await falaFoto('fc4@c.us', 'manda o cardápio e já quero um x-salada ao ponto sem sachê, retirada, dinheiro, Lu');
+    assert.strictEqual(fotos.length, 2);
+    assert.strictEqual(fotos[1].texto, MSG.fotoCardapio);
+    assert.match(ultima('fc4@c.us'), /Resumo do pedido/);
+
+    // Loja fechada: "cardápio" manda a foto com o horário, sem chamar a IA.
+    CD._carregarParaTeste(TCHO, DOCS(), { lojaAberta: false }, FOTO);
+    const antesIA = chamadasIA;
+    await falaFoto('fc5@c.us', 'boa noite, tem cardápio?');
+    assert.strictEqual(chamadasIA, antesIA);
+    assert.strictEqual(fotos.length, 3);
+    assert.match(fotos[2].texto, /estamos fechados/);
+    await falaFoto('fc5@c.us', 'ok obrigado');
+    assert.strictEqual(enviadas.filter((e) => e.chatId === 'fc5@c.us').length, 1, 'não repete o aviso de fechado');
+    assert.ok(PEDE_CARDAPIO.test(semAcento('Qual o MENU?')));
+    assert.ok(!PEDE_CARDAPIO.test(semAcento('menuzinho')));
+    CD._carregarParaTeste(TCHO, DOCS(), ABERTA);
   });
 
   console.log(`\n${ok} casos ok${process.exitCode ? ' — HÁ FALHAS' : ''}\n`);

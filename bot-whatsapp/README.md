@@ -22,6 +22,7 @@ A IA **nunca** define preço nem total: ela só diz o que o cliente escolheu. O 
 
 **Regras do atendimento:**
 - **Fora do horário** (ou com a loja fechada no admin), o bot avisa o horário e não aceita pedido.
+- **Foto do cardápio.** É subida no painel, em Configurações → WhatsApp → Foto do cardápio, e fica em `config/cardapioFoto`, num doc separado para o site não baixar a imagem. Se o cliente pede o cardápio, a IA marca `enviar_cardapio` e o bot manda a foto. A resposta da IA vai como legenda. O bot não repete a foto em menos de 2 minutos. Com a loja fechada a IA não roda: uma mensagem com "cardápio" ou "menu" recebe a foto, com o horário na legenda. Sem foto cadastrada, a IA responde em texto, como antes.
 - **Pix com o pagamento online ligado no admin** (`pix.js`): no "sim" o bot **não grava o pedido**. Ele grava `pagamentos/{id}` como `aguardando` (igual ao site) e pede o Pix ao Mercado Pago (`criarPixMP`). Depois manda o QR code e, numa mensagem separada, o copia e cola. Quando o pagamento cai, `functions/pagamentos.js` cria o pedido já pago. Ele entra no Kanban, imprime e o bot confirma ao cliente. Enquanto espera:
   - "paguei" ou comprovante: o bot consulta o Mercado Pago na hora;
   - "PIX": o bot manda o código de novo, ou gera outro se venceu (o Pix vale 30 min);

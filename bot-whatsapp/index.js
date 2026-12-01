@@ -85,17 +85,18 @@ async function enviar(chatId, texto) {
   }
 }
 
-// QR code do Pix com as instruções na legenda. Falhou a imagem → só o texto.
-async function enviarImagem(chatId, base64, legenda) {
+// Imagem com legenda: QR code do Pix (padrão) ou foto do cardápio.
+// Falhou a imagem → só o texto.
+async function enviarImagem(chatId, base64, legenda, { mime = 'image/png', nome = 'pix.png' } = {}) {
   try {
     const chat = await client.getChatById(chatId);
     await chat.sendStateTyping().catch(() => {});
     await espera(1500 + Math.random() * 700);
     marcarDoBot(chatId, legenda);
-    await client.sendMessage(chatId, new MessageMedia('image/png', base64, 'pix.png'), { caption: legenda });
+    await client.sendMessage(chatId, new MessageMedia(mime, base64, nome), { caption: legenda });
     await chat.clearState().catch(() => {});
   } catch (e) {
-    console.error(`[whatsapp] QR do Pix não enviado (${e.message}) — mandando só o texto`);
+    console.error(`[whatsapp] imagem ${nome} não enviada (${e.message}) — mandando só o texto`);
     await enviar(chatId, legenda);
   }
 }

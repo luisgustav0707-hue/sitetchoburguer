@@ -958,28 +958,6 @@ function renderResumo(){
   document.getElementById('resumo-content').innerHTML=html+`<div class="resumo-total"><span>TOTAL</span><span>R$${Math.max(0,total)}</span></div>`;
 }
 
-// Monta o link do WhatsApp com o pedido completo (fallback quando o servidor
-// está fora — o pedido chega direto no WhatsApp da loja).
-function linkWhatsAppPedido(pedido){
-  const L=[];
-  L.push(`*NOVO PEDIDO ${pedido.num}* 🍔`);
-  L.push(pedido.tipo==='delivery'?'🛵 Delivery':'🏃 Retirada');
-  L.push(`👤 ${pedido.nome}`);
-  if(pedido.tel) L.push(`📞 ${pedido.tel}`);
-  if(pedido.tipo==='delivery') L.push(`📍 ${[pedido.endereco,pedido.bairro,pedido.cidade].filter(Boolean).join(' — ')}`);
-  L.push('');
-  L.push('*Itens:*');
-  (pedido.itens||[]).forEach(i=>L.push(`• ${i}`));
-  if(pedido.obs) L.push(`\n📝 Obs: ${pedido.obs}`);
-  L.push('');
-  if(pedido.tipo==='delivery' && pedido.frete) L.push(`Frete: R$${pedido.frete}`);
-  if(pedido.desconto) L.push(`Desconto: -R$${pedido.desconto}${pedido.cupom?' ('+pedido.cupom+')':''}`);
-  L.push(`💰 *TOTAL: R$${pedido.total}*`);
-  L.push(`💳 Pagamento: ${pedido.pag||'-'}`);
-  if(pedido.troco) L.push(`💵 Troco para: R$${pedido.troco}`);
-  return `https://wa.me/${TCHO.loja.whatsapp}?text=${encodeURIComponent(L.join('\n'))}`;
-}
-
 // ── FINALIZAR PEDIDO (salva no Firestore) ──────────────────────
 async function finalizarPedido(){
   // Bloqueio: loja fechada não aceita pedido
@@ -1009,14 +987,12 @@ async function finalizarPedido(){
     }
   }
   resetarTelaSucesso();
-  // Abre a janela do WhatsApp JÁ (dentro do clique, em branco) pra o navegador
-  // não bloquear o popup — a URL é definida depois. Assim dá pra usar o contador
-  // COMPARTILHADO do Firestore (numeração sequencial e global), sem perder o popup.
-  let waWin=null; try{ waWin=window.open('','_blank'); }catch(e){}
+  // O pedido NÃO é mais enviado pelo WhatsApp: a mensagem fazia o bot (IA)
+  // refazer o pedido e o cliente acabava duplicando. Vai só pro Firestore.
 
   // Confere o carrinho com o estoque e os sabores de AGORA (o cliente pode ter
   // montado o pedido com o cardápio desatualizado). Se algo saiu, ele revê.
-  if(!await carrinhoConferido()){ try{ if(waWin) waWin.close(); }catch(e){} return; }
+  if(!await carrinhoConferido()) return;
 
   // Número sequencial: contador único no Firestore (mesma fonte do balcão/mesa).
   let numOrdem;
@@ -1032,7 +1008,7 @@ async function finalizarPedido(){
 
   const num=String(numOrdem).padStart(3,'0');
   document.getElementById('order-num').textContent=`#${num}`;
-  document.getElementById('success-msg').textContent='Confirme enviando a mensagem no WhatsApp 📲';
+  document.getElementById('success-msg').textContent='Seu pedido já chegou pra gente. Acompanhe o andamento aqui embaixo 👇';
 
   const pedido={
     id:numOrdem, num:`#${num}`,
@@ -1043,14 +1019,6 @@ async function finalizarPedido(){
     impresso:false,
     criadoEm:firebase.firestore.FieldValue.serverTimestamp(),
   };
-
-  // Direciona a janela (já aberta no clique) pro WhatsApp com o pedido preenchido.
-  // O botão fica visível como backup caso o navegador tenha bloqueado o popup.
-  const waLink=linkWhatsAppPedido(pedido);
-  const waBtn=document.getElementById('btn-wa-pedido');
-  if(waBtn){ waBtn.href=waLink; waBtn.style.display='inline-flex'; }
-  if(waWin && !waWin.closed){ try{ waWin.location.href=waLink; }catch(e){ window.open(waLink,'_blank'); } }
-  else window.open(waLink,'_blank');
 
   // Salva sempre no localStorage (permite admin local sem Firebase)
   const pedidoLocal = {...pedido, hora: new Date().toISOString()};
@@ -1195,7 +1163,7 @@ async function finalizarPedidoOnline(){
 
 function pararTelaPix(){ clearInterval(timerPix); timerPix=null; telaPix=null; }
 
-// Tela 4 no modo normal (pedido recebido + WhatsApp + rastreamento).
+// Tela 4 no modo normal (pedido recebido + rastreamento).
 function resetarTelaSucesso(){
   if(unsubPagamento){ unsubPagamento(); unsubPagamento=null; }
   clearTimeout(timerVerificar);
@@ -1205,16 +1173,13 @@ function resetarTelaSucesso(){
   document.getElementById('success-title').textContent='PEDIDO RECEBIDO!';
   document.getElementById('pagamento-box').style.display='none';
   document.getElementById('tracking-box').style.display='';
-  document.getElementById('wa-dica').style.display='';
 }
 
-// Deixa a tela 4 pronta pra mostrar o pagamento (sem WhatsApp/rastreamento).
+// Deixa a tela 4 pronta pra mostrar o pagamento (sem rastreamento).
 function prepararTelaPagamento(icone,titulo,msg){
   [1,2,3].forEach(i=>document.getElementById('sc'+i).classList.remove('active'));
   document.getElementById('sc4').classList.add('active');
   document.getElementById('cartFloat').classList.remove('visible');
-  document.getElementById('btn-wa-pedido').style.display='none';
-  document.getElementById('wa-dica').style.display='none';
   document.getElementById('tracking-box').style.display='none';
   document.getElementById('order-num').textContent='';
   document.getElementById('success-icon').textContent=icone;

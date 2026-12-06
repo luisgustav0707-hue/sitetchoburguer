@@ -251,13 +251,42 @@ client.on('ready', () => {
   status({ estado: 'conectado', qr: null, erro: null, numero });
 });
 
+// Sessão salva que o WhatsApp Web não consegue abrir: a página recarrega no
+// meio da abertura ("Navigating frame was detached" em ~2 s, toda vez). Com
+// perfil limpo abre normal, então o bot se recupera sozinho:
+//   2ª falha seguida → apaga o cache da versão do WhatsApp Web;
+//   3ª falha seguida → guarda a sessão de lado (auth-antiga-<data>) e reinicia:
+//                      aparece QR novo no painel, é só escanear.
+const ERRO_SESSAO = /frame was detached|Execution context was destroyed|Target closed|Session closed|Protocol error/i;
+function moverDeLado(nome) {
+  const de = path.join(PASTA_DADOS, nome);
+  if (!fs.existsSync(de)) return;
+  const para = path.join(PASTA_DADOS, `${nome}-antiga-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}`);
+  try { fs.renameSync(de, para); console.log(`${hora()} 🧹 ${nome} guardado em ${para}`); }
+  catch (e) { console.warn(`${hora()} ⚠️ não consegui mover ${de} (${e.message})`); }
+}
+let falhasSessao = 0;
+
 // Reconexão automática
 let reconectando = false;
 async function conectar(tentativa = 1) {
   try {
     await client.initialize();
+    falhasSessao = 0;
   } catch (e) {
     try { await client.destroy(); } catch (x) {}   // fecha o navegador, senão a próxima tentativa acha a sessão "em uso"
+    if (ERRO_SESSAO.test(e.message)) {
+      falhasSessao++;
+      console.error(`${hora()} ⚠️  O WhatsApp Web não abriu com a sessão salva (${e.message}) — ${falhasSessao}ª vez seguida.`);
+      if (falhasSessao === 2) { await espera(2000); moverDeLado('cache'); }
+      if (falhasSessao >= 3) {
+        await espera(3000);                          // Windows solta os arquivos do navegador
+        moverDeLado('auth');
+        status({ estado: 'erro', qr: null, erro: 'Sessão do WhatsApp não abria. Reiniciando com QR novo: escaneie no painel.' });
+        console.error(`${hora()} Reiniciando o atendente: vai aparecer QR novo (Aparelhos conectados → Conectar aparelho).`);
+        process.exit(1);                             // o INICIAR.bat reinicia
+      }
+    }
     status({ estado: 'erro', qr: null, erro: /Waiting failed/i.test(e.message)
       ? 'O WhatsApp Web não respondeu (pode ser mudança do WhatsApp que a biblioteca ainda não acompanhou)'
       : `Não conectou: ${e.message}` });

@@ -10,7 +10,13 @@
 //   • 40 a 90 s entre uma mensagem e outra;
 //   • no máximo 60 por dia neste PC, somando todas as campanhas;
 //   • pula quem respondeu SAIR (clientes/{id}.semPromo) e quem já recebeu
-//     promoção nos últimos 7 dias (clientes/{id}.ultimaPromoEm).
+//     promoção nos últimos 7 dias (clientes/{id}.ultimaPromoEm);
+//   • campanha com umaPorPedido: pula quem já recebeu promoção depois do
+//     último pedido (ultimaPromoEm > dataUltimaCompra) — a mesma pessoa não
+//     recebe duas campanhas sem ter voltado a pedir.
+// Toda chamada ao WhatsApp tem tempo-limite: se o WhatsApp Web travar numa
+// chamada, o cliente fica como "falhou" e a fila anda (antes a campanha
+// parava ali até o bot reiniciar).
 // Toda mensagem leva o "responda SAIR" no fim.
 //
 // Quem manda é o painel: campanhas/{id}.comando = 'enviar' | 'pausar' |
@@ -36,9 +42,25 @@ const ESPERA_FALHAS_MS = 15 * 60000;
 const RODAPE = '\n\n_Pra não receber mais promoções, responda SAIR._';
 const FINAIS = new Set(['concluida', 'cancelada']);
 
+const LIMITE_WHATS_MS = 90000;           // uma chamada ao WhatsApp (achar o número, enviar)
+const LIMITE_PASSO_MS = 5 * 60000;       // um passo inteiro do disparo
+
+// Rejeita se a promessa não terminar em `ms` (a promessa original segue sozinha).
+function comLimite(promessa, ms, oque) {
+  let t;
+  const tempo = new Promise((_, rej) => {
+    t = setTimeout(() => rej(new Error(`${oque}: sem resposta em ${Math.round(ms / 1000)}s`)), ms);
+    if (t.unref) t.unref();
+  });
+  return Promise.race([Promise.resolve(promessa), tempo]).finally(() => clearTimeout(t));
+}
+
 const horaSP = (ms) => Number(new Intl.DateTimeFormat('en-US', { timeZone: TZ, hour: 'numeric', hourCycle: 'h23' }).format(new Date(ms))) % 24;
 const diaSP = (ms) => new Intl.DateTimeFormat('en-CA', { timeZone: TZ }).format(new Date(ms));   // 2026-11-27
-const emMs = (t) => (t && typeof t.toMillis === 'function' ? t.toMillis() : (typeof t === 'number' ? t : 0));
+const emMs = (t) => (t && typeof t.toMillis === 'function' ? t.toMillis()
+  : t && typeof t.toDate === 'function' ? t.toDate().getTime()
+  : t instanceof Date ? t.getTime()
+  : (typeof t === 'number' ? t : 0));
 const final4 = (tel) => '…' + String(tel || '').slice(-4);
 
 function comRodape(texto) {
@@ -54,6 +76,7 @@ function comRodape(texto) {
 function iniciarCampanhas({
   db, FieldValue, uid = '', pronto, resolverChat, enviar, aoEnviar, arquivo,
   agora = Date.now, intervalo, pausaPulo = 2000, limiteDia = LIMITE_DIA, horaInicio = HORA_INICIO, horaFim = HORA_FIM,
+  limiteWhatsMs = LIMITE_WHATS_MS, limitePassoMs = LIMITE_PASSO_MS, esperaErroMs = 60000,
   log = console.log,
 }) {
   const esperaEntre = intervalo || (() => INTERVALO_MIN_MS + Math.random() * (INTERVALO_MAX_MS - INTERVALO_MIN_MS));
@@ -112,7 +135,7 @@ function iniciarCampanhas({
   }
 
   // Um cliente. Devolve 'enviado' | 'pulado' | 'falhou'.
-  async function enviarUm(campId, envioId, e) {
+  async function enviarUm(campId, envioId, e, camp = {}) {
     const ref = refCamp(campId).collection('envios').doc(envioId);
     const fim = async (status, campo, extra = {}) => {
       await ref.update({ status, ...extra, atualizadoEm: ts() }).catch((err) => log(`⚠️ campanhas: não marcou o envio (${err.message})`));
@@ -127,15 +150,20 @@ function iniciarCampanhas({
     try { const d = await db.collection('clientes').doc(idCliente).get(); cli = d.exists ? d.data() : null; } catch (err) { /* sem cadastro: envia */ }
     if (cli && cli.semPromo) { await fim('saiu', 'pulados'); log(`📣 ${final4(tel)} pediu pra não receber promoção — pulado`); return 'pulado'; }
     if (cli && agora() - emMs(cli.ultimaPromoEm) < PROMO_A_CADA_MS) { await fim('recente', 'pulados'); return 'pulado'; }
+    if (camp.umaPorPedido && cli && emMs(cli.ultimaPromoEm) && emMs(cli.ultimaPromoEm) > emMs(cli.dataUltimaCompra)) {
+      await fim('repetida', 'pulados');
+      log(`📣 ${final4(tel)} já recebeu campanha depois do último pedido — pulado`);
+      return 'pulado';
+    }
 
     let chatId = null;
-    try { chatId = await resolverChat(numero); } catch (err) { chatId = undefined; }
+    try { chatId = await comLimite(resolverChat(numero), limiteWhatsMs, 'achar o número'); } catch (err) { chatId = undefined; log(`⚠️ campanha: ${final4(tel)} — ${err.message}`); }
     if (chatId === null) { await fim('sem-whatsapp', 'semWhatsapp'); log(`📭 ${final4(tel)} não tem WhatsApp — pulado`); return 'pulado'; }
 
     const texto = comRodape(e.mensagem);
     try {
       if (!chatId) throw new Error('não consegui achar o número no WhatsApp');
-      await enviar(chatId, texto);
+      await comLimite(enviar(chatId, texto), limiteWhatsMs, 'enviar');
     } catch (err) {
       falhasSeguidas++;
       if (falhasSeguidas >= FALHAS_PARA_ESPERAR) esperarAte = agora() + ESPERA_FALHAS_MS;
@@ -147,7 +175,7 @@ function iniciarCampanhas({
     contarHoje();
     await fim('enviado', 'enviados', { enviadoEm: ts() });
     if (cli) db.collection('clientes').doc(idCliente).update({ ultimaPromoEm: ts() }).catch(() => {});
-    if (aoEnviar) await Promise.resolve(aoEnviar(chatId, texto, numero)).catch(() => {});
+    if (aoEnviar) await comLimite(Promise.resolve().then(() => aoEnviar(chatId, texto, numero)), limiteWhatsMs, 'contexto').catch(() => {});
     log(`📣 campanha: enviada para ${final4(tel)} (${enviadasHoje()}/${limiteDia} hoje)`);
     return 'enviado';
   }
@@ -185,7 +213,7 @@ function iniciarCampanhas({
     }
     const doc = pend.docs[0];
     if (!(await reservar(doc.ref))) return 1000;   // outro PC pegou esse
-    const r = await enviarUm(id, doc.id, doc.data());
+    const r = await enviarUm(id, doc.id, doc.data(), camp);
     return r === 'pulado' ? pausaPulo : esperaEntre();   // pulado: nada saiu, não precisa esperar muito
   }
 
@@ -200,7 +228,8 @@ function iniciarCampanhas({
     if (ocupado) { deNovo = true; return; }
     ocupado = true; deNovo = false;
     let prox = null;
-    try { prox = await passo(); } catch (e) { log(`⚠️ campanhas: ${e.message}`); prox = 60000; }
+    // Tempo-limite do passo inteiro: nada pode deixar a fila parada pra sempre.
+    try { prox = await comLimite(passo(), limitePassoMs, 'passo da campanha'); } catch (e) { log(`⚠️ campanhas: ${e.message} — seguindo`); prox = esperaErroMs; }
     ocupado = false;
     if (parado) return;
     if (prox != null) agendar(prox);

@@ -229,6 +229,66 @@ async function caso(nome, fn) {
     assert.deepStrictEqual(enviadas.map((e) => e.texto.split('\n')[0]), ['Velha', 'Nova']);
   });
 
+  await caso('umaPorPedido: quem já recebeu depois do último pedido é pulado', async () => {
+    const DIA = 86400000;
+    const db = fakeDb({
+      'campanhas/c7': camp({ umaPorPedido: true }),
+      'campanhas/c7/envios/31999998001': envio('31999998001', 'Oi 1'),   // promo depois do último pedido → pula
+      'campanhas/c7/envios/31999998002': envio('31999998002', 'Oi 2'),   // voltou a pedir depois da promo → recebe
+      'campanhas/c7/envios/31999998003': envio('31999998003', 'Oi 3'),   // nunca recebeu → recebe
+      'clientes/31999998001': { dataUltimaCompra: { toMillis: () => MEIO_DIA - 60 * DIA }, ultimaPromoEm: { toMillis: () => MEIO_DIA - 30 * DIA } },
+      'clientes/31999998002': { dataUltimaCompra: { toMillis: () => MEIO_DIA - 20 * DIA }, ultimaPromoEm: { toMillis: () => MEIO_DIA - 30 * DIA } },
+      'clientes/31999998003': { dataUltimaCompra: { toMillis: () => MEIO_DIA - 60 * DIA } },
+    });
+    const { c, enviadas } = montar(db);
+    await ate(() => db.store.get('campanhas/c7').progresso.estado === 'concluida');
+    c.parar();
+    assert.deepStrictEqual(enviadas.map((e) => e.chatId).sort(), ['5531999998002@c.us', '5531999998003@c.us']);
+    assert.strictEqual(db.store.get('campanhas/c7/envios/31999998001').status, 'repetida');
+  });
+
+  await caso('WhatsApp travado num envio: marca falhou e a fila anda', async () => {
+    const db = fakeDb({
+      'campanhas/c8': camp(),
+      'campanhas/c8/envios/31999999001': envio('31999999001', 'Trava'),
+      'campanhas/c8/envios/31999999002': envio('31999999002', 'Passa'),
+    });
+    const enviadas = [];
+    const c = iniciarCampanhas({
+      db, FieldValue: FV, pronto: () => true,
+      resolverChat: async (n) => `${n}@c.us`,
+      enviar: (chatId, texto) => (texto.startsWith('Trava') ? new Promise(() => {}) : (enviadas.push(chatId), Promise.resolve())),
+      agora: () => MEIO_DIA, intervalo: () => 1, pausaPulo: 1, limiteWhatsMs: 30, log: () => {},
+    });
+    await ate(() => db.store.get('campanhas/c8').progresso.estado === 'concluida');
+    c.parar();
+    assert.deepStrictEqual(enviadas, ['5531999999002@c.us']);
+    assert.strictEqual(db.store.get('campanhas/c8/envios/31999999001').status, 'falhou');
+    assert.match(db.store.get('campanhas/c8/envios/31999999001').erro, /sem resposta/);
+  });
+
+  await caso('passo travado fora do WhatsApp: o disparo volta sozinho', async () => {
+    const db = fakeDb({
+      'campanhas/c9': camp(),
+      'campanhas/c9/envios/31999999101': envio('31999999101', 'Oi'),
+    });
+    // A 1ª reserva nunca termina (Firestore/rede presos).
+    const transacao = db.runTransaction;
+    let travou = false;
+    db.runTransaction = (fn) => { if (!travou) { travou = true; return new Promise(() => {}); } return transacao(fn); };
+    const enviadas = [], logs = [];
+    const c = iniciarCampanhas({
+      db, FieldValue: FV, pronto: () => true,
+      resolverChat: async (n) => `${n}@c.us`, enviar: async (id) => { enviadas.push(id); },
+      agora: () => MEIO_DIA, intervalo: () => 1, pausaPulo: 1, limitePassoMs: 30, esperaErroMs: 5, log: (t) => logs.push(t),
+    });
+    await ate(() => db.store.get('campanhas/c9').progresso.estado === 'concluida');
+    c.parar();
+    assert.ok(travou);
+    assert.ok(logs.some((t) => /passo da campanha: sem resposta/.test(t)));
+    assert.deepStrictEqual(enviadas, ['5531999999101@c.us']);
+  });
+
   await caso('SAIR: frases que contam e que não contam', async () => {
     ['SAIR', 'sair', 'Sair.', 'PARAR', 'Não quero mais receber promoções', 'nao quero receber mensagens', 'pare de mandar mensagem', 'stop 🙏']
       .forEach((t) => assert.ok(querSair(t), `devia sair: ${t}`));

@@ -836,10 +836,16 @@
 
         <div style="font-size:.7rem;color:var(--orange);text-transform:uppercase;letter-spacing:1px;margin:6px 0">Quem vai receber</div>
         <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px">
-          <div><label class="edit-lbl">Sem comprar há (dias)</label><input id="camp-dias" class="edit-inp" type="number" min="0" placeholder="15" oninput="previewCampanha()"></div>
+          <div><label class="edit-lbl">Último pedido em</label><select id="camp-mes" class="edit-inp" onchange="previewCampanha()"></select></div>
           <div><label class="edit-lbl">Mín. de pedidos</label><input id="camp-minped" class="edit-inp" type="number" min="0" placeholder="0" oninput="previewCampanha()"></div>
           <div><label class="edit-lbl">Gastou no mín. (R$)</label><input id="camp-mingasto" class="edit-inp" type="number" min="0" placeholder="0" oninput="previewCampanha()"></div>
         </div>
+        <div style="font-size:.66rem;color:var(--muted);margin-top:6px">Entra só quem fez o <b>último</b> pedido nesse mês. Quem pediu em maio e continuou pedindo depois está no mês do pedido mais recente, então não entra em maio.</div>
+        <label style="display:flex;align-items:flex-start;gap:8px;font-size:.78rem;cursor:pointer;margin-top:8px">
+          <input type="checkbox" id="camp-umavez" checked onchange="previewCampanha()" style="margin-top:3px">
+          <span>Não mandar de novo pra quem já recebeu campanha depois do último pedido<br>
+            <span style="font-size:.66rem;color:var(--muted)">Cada cliente recebe uma campanha por "sumiço". Se ele voltar a pedir, pode receber de novo mais pra frente.</span></span>
+        </label>
         <div id="camp-preview" style="font-size:.75rem;color:var(--muted);margin:8px 0"></div>
 
         <div style="font-size:.7rem;color:var(--orange);text-transform:uppercase;letter-spacing:1px;margin:6px 0">Cupom (opcional)</div>

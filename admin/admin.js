@@ -3976,10 +3976,11 @@ let campanhas=[];
 const CAMP_MSG_PADRAO='Oi, {nome}! Faz um tempinho que você não pede na Tcho Burguer e a gente sentiu sua falta 🍔🧡\n\nSeparei um cupom só pra você: *{cupom}*, com {desconto} de desconto, válido até {validade}.\n\nÉ só colar o código no carrinho do site: https://tchoburguer.com/cliente/';
 function abrirFormCampanha(){
   document.getElementById('camp-form').style.display='block';
-  ['camp-nome','camp-dias','camp-minped','camp-mingasto','camp-cupompct','camp-cupomval'].forEach(id=>{const e=document.getElementById(id);if(e)e.value='';});
-  // Padrão: quem sumiu há 15 dias ou mais, cupom de 10% por 7 dias, enviado pelo atendente.
+  ['camp-nome','camp-minped','camp-mingasto','camp-cupompct','camp-cupomval'].forEach(id=>{const e=document.getElementById(id);if(e)e.value='';});
+  // Padrão: escolher o mês do último pedido, cupom de 10% por 7 dias, enviado pelo atendente.
   document.getElementById('camp-nome').value='Volta pra Tcho — '+new Date().toLocaleDateString('pt-BR',{day:'2-digit',month:'2-digit'});
-  document.getElementById('camp-dias').value='15';
+  popularMesesCampanha();
+  const umaVez=document.getElementById('camp-umavez'); if(umaVez) umaVez.checked=true;
   document.getElementById('camp-cupompct').value='10';
   document.getElementById('camp-cupomval').value='7';
   document.getElementById('camp-msg').value=CAMP_MSG_PADRAO;
@@ -4005,26 +4006,70 @@ function clienteForaDePromo(c){
   return d!=null && d<PROMO_A_CADA_DIAS;
 }
 
+// Timestamp do Firestore, Date ou texto → Date (null se não der).
+function crmDataDe(v){
+  if(v && typeof v.toDate==='function') return v.toDate();
+  if(v){ const x=new Date(v); if(!isNaN(x)) return x; }
+  return null;
+}
+// Mês (local) de uma data: '2026-05'. Vazio sem data.
+function crmMesDe(v){
+  const d=crmDataDe(v);
+  return d?`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}`:'';
+}
+const MESES_PT=['Janeiro','Fevereiro','Março','Abril','Maio','Junho','Julho','Agosto','Setembro','Outubro','Novembro','Dezembro'];
+function nomeMesCamp(m){ const [a,n]=String(m).split('-'); return `${MESES_PT[(+n||1)-1]}/${a}`; }
+
+// Já recebeu campanha depois do último pedido: não recebe outra até voltar
+// a pedir. É o que impede a mesma mensagem de chegar duas vezes (o atendente
+// confere de novo na hora de enviar — bot-whatsapp/campanhas.js).
+function jaRecebeuDesdeUltimoPedido(c){
+  const promo=crmDataDe(c.ultimaPromoEm); if(!promo) return false;
+  const ult=crmDataDe(c.dataUltimaCompra);
+  return !ult || promo>ult;
+}
+
+// Lista os meses em que há clientes com o ÚLTIMO pedido, do mais recente ao
+// mais antigo. Cada cliente cai em um mês só.
+function popularMesesCampanha(){
+  const sel=document.getElementById('camp-mes'); if(!sel) return;
+  const cont={};
+  crmClientes.forEach(c=>{ const m=crmMesDe(c.dataUltimaCompra); if(m) cont[m]=(cont[m]||0)+1; });
+  const meses=Object.keys(cont).sort().reverse();
+  sel.innerHTML=`<option value="">${meses.length?'Escolha o mês':'Nenhum cliente com pedido'}</option>`+
+    meses.map(m=>`<option value="${m}">${nomeMesCamp(m)} — ${cont[m]} cliente${cont[m]!==1?'s':''}</option>`).join('');
+}
+
 // Filtra os clientes (já carregados no CRM) pela regra da campanha.
 function filtrarClientesCampanha(incluirForaDePromo=false){
-  const dias=parseInt(document.getElementById('camp-dias').value)||0;
+  const mes=document.getElementById('camp-mes')?.value||'';
+  const umaVez=!!document.getElementById('camp-umavez')?.checked;
   const minPed=parseInt(document.getElementById('camp-minped').value)||0;
   const minGasto=parseFloat(document.getElementById('camp-mingasto').value)||0;
+  if(!mes) return [];
   return crmClientes.filter(c=>{
-    const d=crmDiasDesde(c.dataUltimaCompra);
-    if(dias>0 && !(d!=null && d>=dias)) return false;
+    if(crmMesDe(c.dataUltimaCompra)!==mes) return false;
     if(minPed>0 && (c.quantidadePedidos||0)<minPed) return false;
     if(minGasto>0 && (c.valorTotalGasto||0)<minGasto) return false;
-    if(!incluirForaDePromo && clienteForaDePromo(c)) return false;
+    if(!incluirForaDePromo && (clienteForaDePromo(c) || (umaVez && jaRecebeuDesdeUltimoPedido(c)))) return false;
     return true;
   });
 }
 function previewCampanha(){
   const el=document.getElementById('camp-preview'); if(!el) return;
-  const n=filtrarClientesCampanha().length;
-  const fora=filtrarClientesCampanha(true).length-n;
+  if(!document.getElementById('camp-mes')?.value){ el.innerHTML='🎯 Escolha o mês do último pedido'; return; }
+  const alvo=filtrarClientesCampanha(), todos=filtrarClientesCampanha(true);
+  const n=alvo.length;
+  const umaVez=!!document.getElementById('camp-umavez')?.checked;
+  const ids=new Set(alvo.map(c=>c._id));
+  const fora=todos.filter(c=>!ids.has(c._id));
+  const repetidos=umaVez?fora.filter(c=>!clienteForaDePromo(c) && jaRecebeuDesdeUltimoPedido(c)).length:0;
+  const outros=fora.length-repetidos;
+  const obs=[];
+  if(repetidos) obs.push(`${repetidos} já receberam campanha depois do último pedido`);
+  if(outros) obs.push(`${outros} pediram SAIR ou receberam promoção nos últimos ${PROMO_A_CADA_DIAS} dias`);
   el.innerHTML=`🎯 <b style="color:var(--cream)">${n}</b> cliente${n!==1?'s':''} nesse filtro`+
-    (fora?` <span style="font-size:.68rem">(${fora} de fora: pediram SAIR ou já receberam promoção nos últimos ${PROMO_A_CADA_DIAS} dias)</span>`:'');
+    (obs.length?` <span style="font-size:.68rem">(de fora: ${obs.join('; ')})</span>`:'');
 }
 
 // Primeiro nome com a inicial maiúscula ("JOÃO DA SILVA" → "João").
@@ -4069,6 +4114,9 @@ async function gerarCampanha(){
   if(!nome){ showToast('⚠️ Dê um nome à campanha','tok-err'); return; }
   const msgTpl=document.getElementById('camp-msg').value.trim();
   if(!msgTpl){ showToast('⚠️ Escreva a mensagem','tok-err'); return; }
+  const mes=document.getElementById('camp-mes')?.value||'';
+  if(!mes){ showToast('⚠️ Escolha o mês do último pedido','tok-err'); return; }
+  const umaPorPedido=!!document.getElementById('camp-umavez')?.checked;
   const alvo=filtrarClientesCampanha();
   if(!alvo.length){ showToast('⚠️ Nenhum cliente nesse filtro','tok-err'); return; }
   const gerarCupom=document.getElementById('camp-gerarcupom').checked;
@@ -4080,7 +4128,6 @@ async function gerarCampanha(){
   const peloBot=!!document.getElementById('camp-bot')?.checked;
   if(peloBot && !confirm(`O atendente do WhatsApp vai mandar esta mensagem para ${alvo.length} cliente(s), sozinho, um por vez (até 60 por dia, das 9h às 21h).\n\nConfirmar o envio?`)) return;
 
-  const dias=parseInt(document.getElementById('camp-dias').value)||0;
   const minPed=parseInt(document.getElementById('camp-minped').value)||0;
   const minGasto=parseFloat(document.getElementById('camp-mingasto').value)||0;
   const hojeStr=dataLocalHoje();
@@ -4105,7 +4152,7 @@ async function gerarCampanha(){
     });
     await gravarEmLotes(ops);
     // A campanha por último: o atendente só a enxerga com todos os envios já gravados.
-    const campanha={nome,dias,minPedidos:minPed,minGasto,mensagem:msgTpl,gerarCupom,cupomPct:gerarCupom?pct:0,cupomValidadeDias:gerarCupom?valDias:0,totalClientes:alvo.length,criadoEm:hojeStr,ts:Date.now()};
+    const campanha={nome,mes,umaPorPedido,minPedidos:minPed,minGasto,mensagem:msgTpl,gerarCupom,cupomPct:gerarCupom?pct:0,cupomValidadeDias:gerarCupom?valDias:0,totalClientes:alvo.length,criadoEm:hojeStr,ts:Date.now()};
     await campRef.set(peloBot?{...campanha,...campanhaBotInicial()}:campanha);
 
     fecharFormCampanha();
@@ -4205,7 +4252,7 @@ function renderCampanhas(){
         <div style="font-weight:700;font-size:.85rem;color:var(--cream)">📣 ${c.nome}</div>
         <div style="font-size:.66rem;color:var(--muted)">${c.criadoEm||''}</div>
       </div>
-      <div style="font-size:.68rem;color:var(--muted);margin-top:4px">${c.totalClientes||0} cliente(s)${c.gerarCupom?` · cupom ${c.cupomPct}% (${c.cupomValidadeDias}d)`:''}${c.cupomCodigo?` · cupom ${c.cupomCodigo}`:''}${c.dias?` · parados ${c.dias}d+`:''}${c.minPedidos?` · ${c.minPedidos}+ pedidos`:''}${c.minGasto?` · gastou R$${c.minGasto}+`:''}</div>
+      <div style="font-size:.68rem;color:var(--muted);margin-top:4px">${c.totalClientes||0} cliente(s)${c.gerarCupom?` · cupom ${c.cupomPct}% (${c.cupomValidadeDias}d)`:''}${c.cupomCodigo?` · cupom ${c.cupomCodigo}`:''}${/^\d{4}-\d{2}$/.test(c.mes||'')?` · último pedido em ${nomeMesCamp(c.mes)}`:''}${c.dias?` · parados ${c.dias}d+`:''}${c.minPedidos?` · ${c.minPedidos}+ pedidos`:''}${c.minGasto?` · gastou R$${c.minGasto}+`:''}</div>
       ${progressoCampanhaHtml(c)}
     </div>`).join('');
 }

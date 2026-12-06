@@ -3977,9 +3977,11 @@ const CAMP_MSG_PADRAO='Oi, {nome}! Faz um tempinho que você não pede na Tcho B
 function abrirFormCampanha(){
   document.getElementById('camp-form').style.display='block';
   ['camp-nome','camp-minped','camp-mingasto','camp-cupompct','camp-cupomval'].forEach(id=>{const e=document.getElementById(id);if(e)e.value='';});
-  // Padrão: escolher o mês do último pedido, cupom de 10% por 7 dias, enviado pelo atendente.
+  // Padrão: escolher o período do último pedido, cupom de 10% por 7 dias, enviado pelo atendente.
   document.getElementById('camp-nome').value='Volta pra Tcho — '+new Date().toLocaleDateString('pt-BR',{day:'2-digit',month:'2-digit'});
-  popularMesesCampanha();
+  ['camp-de','camp-ate'].forEach(id=>{const e=document.getElementById(id);if(e)e.value='';});
+  carregarCampanhas();   // períodos já enviados (lembrete no formulário)
+  renderPeriodosEnviados();
   const umaVez=document.getElementById('camp-umavez'); if(umaVez) umaVez.checked=true;
   document.getElementById('camp-cupompct').value='10';
   document.getElementById('camp-cupomval').value='7';
@@ -4012,13 +4014,47 @@ function crmDataDe(v){
   if(v){ const x=new Date(v); if(!isNaN(x)) return x; }
   return null;
 }
-// Mês (local) de uma data: '2026-05'. Vazio sem data.
-function crmMesDe(v){
+// Data → 'YYYY-MM-DD' (dia local).
+function crmDiaDe(v){
   const d=crmDataDe(v);
-  return d?`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}`:'';
+  return d?dataLocalHoje(d):'';
 }
-const MESES_PT=['Janeiro','Fevereiro','Março','Abril','Maio','Junho','Julho','Agosto','Setembro','Outubro','Novembro','Dezembro'];
-function nomeMesCamp(m){ const [a,n]=String(m).split('-'); return `${MESES_PT[(+n||1)-1]}/${a}`; }
+const ehDia=s=>/^\d{4}-\d{2}-\d{2}$/.test(s||'');
+const diaBR=s=>String(s).split('-').reverse().join('/');
+// Período (último pedido) de uma campanha: {de,ate} em 'YYYY-MM-DD', ou null.
+// As campanhas feitas por mês (bot 1.9.0, campo `mes`) viram o mês inteiro.
+function periodoDaCamp(c){
+  const p=c.periodo||{};
+  if(ehDia(p.de) && ehDia(p.ate)) return {de:p.de,ate:p.ate};
+  if(/^\d{4}-\d{2}$/.test(c.mes||'')){
+    const [a,m]=c.mes.split('-').map(Number);
+    return {de:`${c.mes}-01`,ate:dataLocalHoje(new Date(a,m,0))};
+  }
+  return null;
+}
+function periodoTexto(p){ return `${diaBR(p.de)} a ${diaBR(p.ate)}`; }
+// Campanhas que já cobriram um período, da mais recente pra mais antiga.
+// Cancelada sem nenhum envio não conta.
+function periodosEnviados(){
+  return campanhas.map(c=>({c,p:periodoDaCamp(c)}))
+    .filter(x=>x.p && !(x.c.bot && (x.c.progresso||{}).estado==='cancelada' && !((x.c.progresso||{}).enviados)))
+    .sort((a,b)=>b.p.de.localeCompare(a.p.de));
+}
+// Lembrete no formulário: quais períodos já foram enviados.
+function renderPeriodosEnviados(){
+  const el=document.getElementById('camp-periodos'); if(!el) return;
+  const lista=periodosEnviados();
+  if(!lista.length){ el.innerHTML='<div style="font-size:.72rem;color:var(--muted)">📅 Nenhum período enviado ainda.</div>'; return; }
+  const est={concluida:'concluída',enviando:'enviando',aguardando:'na fila',pausada:'pausada',cancelada:'cancelada'};
+  el.innerHTML=`<div style="background:var(--card);border:1px solid #3a3530;border-radius:8px;padding:8px 10px">
+    <div style="font-size:.66rem;color:var(--orange);text-transform:uppercase;letter-spacing:1px;margin-bottom:4px">📅 Períodos já enviados</div>
+    ${lista.map(({c,p})=>{
+      const pr=c.progresso||{};
+      const info=c.bot?`${pr.enviados||0} enviados · ${est[pr.estado]||pr.estado||'na fila'}`:'links manuais';
+      return `<div style="font-size:.72rem;color:var(--cream);padding:2px 0"><b>${periodoTexto(p)}</b> <span style="color:var(--muted)">— ${limparDados(String(c.nome||''))} · ${c.criadoEm?diaBR(c.criadoEm):''} · ${info}</span></div>`;
+    }).join('')}
+  </div>`;
+}
 
 // Já recebeu campanha depois do último pedido: não recebe outra até voltar
 // a pedir. É o que impede a mesma mensagem de chegar duas vezes (o atendente
@@ -4029,26 +4065,16 @@ function jaRecebeuDesdeUltimoPedido(c){
   return !ult || promo>ult;
 }
 
-// Lista os meses em que há clientes com o ÚLTIMO pedido, do mais recente ao
-// mais antigo. Cada cliente cai em um mês só.
-function popularMesesCampanha(){
-  const sel=document.getElementById('camp-mes'); if(!sel) return;
-  const cont={};
-  crmClientes.forEach(c=>{ const m=crmMesDe(c.dataUltimaCompra); if(m) cont[m]=(cont[m]||0)+1; });
-  const meses=Object.keys(cont).sort().reverse();
-  sel.innerHTML=`<option value="">${meses.length?'Escolha o mês':'Nenhum cliente com pedido'}</option>`+
-    meses.map(m=>`<option value="${m}">${nomeMesCamp(m)} — ${cont[m]} cliente${cont[m]!==1?'s':''}</option>`).join('');
-}
-
 // Filtra os clientes (já carregados no CRM) pela regra da campanha.
 function filtrarClientesCampanha(incluirForaDePromo=false){
-  const mes=document.getElementById('camp-mes')?.value||'';
+  const de=document.getElementById('camp-de')?.value||'', ate=document.getElementById('camp-ate')?.value||'';
   const umaVez=!!document.getElementById('camp-umavez')?.checked;
   const minPed=parseInt(document.getElementById('camp-minped').value)||0;
   const minGasto=parseFloat(document.getElementById('camp-mingasto').value)||0;
-  if(!mes) return [];
+  if(!ehDia(de) || !ehDia(ate) || de>ate) return [];
   return crmClientes.filter(c=>{
-    if(crmMesDe(c.dataUltimaCompra)!==mes) return false;
+    const dia=crmDiaDe(c.dataUltimaCompra);
+    if(!dia || dia<de || dia>ate) return false;
     if(minPed>0 && (c.quantidadePedidos||0)<minPed) return false;
     if(minGasto>0 && (c.valorTotalGasto||0)<minGasto) return false;
     if(!incluirForaDePromo && (clienteForaDePromo(c) || (umaVez && jaRecebeuDesdeUltimoPedido(c)))) return false;
@@ -4057,7 +4083,14 @@ function filtrarClientesCampanha(incluirForaDePromo=false){
 }
 function previewCampanha(){
   const el=document.getElementById('camp-preview'); if(!el) return;
-  if(!document.getElementById('camp-mes')?.value){ el.innerHTML='🎯 Escolha o mês do último pedido'; return; }
+  const de=document.getElementById('camp-de')?.value||'', ate=document.getElementById('camp-ate')?.value||'';
+  const aviso=document.getElementById('camp-sobrepoe');
+  if(aviso) aviso.innerHTML='';
+  if(!ehDia(de) || !ehDia(ate)){ el.innerHTML='🎯 Escolha as datas do último pedido'; return; }
+  if(de>ate){ el.innerHTML='⚠️ A data "de" é depois da data "até"'; return; }
+  const sobre=periodosEnviados().filter(({p})=>de<=p.ate && ate>=p.de);
+  if(aviso && sobre.length) aviso.innerHTML=`⚠️ Esse período pega um que já foi enviado (${sobre.map(({p})=>periodoTexto(p)).join(', ')}).`+
+    (document.getElementById('camp-umavez')?.checked?' Quem já recebeu fica de fora.':' Marque a opção abaixo pra não repetir.');
   const alvo=filtrarClientesCampanha(), todos=filtrarClientesCampanha(true);
   const n=alvo.length;
   const umaVez=!!document.getElementById('camp-umavez')?.checked;
@@ -4114,8 +4147,9 @@ async function gerarCampanha(){
   if(!nome){ showToast('⚠️ Dê um nome à campanha','tok-err'); return; }
   const msgTpl=document.getElementById('camp-msg').value.trim();
   if(!msgTpl){ showToast('⚠️ Escreva a mensagem','tok-err'); return; }
-  const mes=document.getElementById('camp-mes')?.value||'';
-  if(!mes){ showToast('⚠️ Escolha o mês do último pedido','tok-err'); return; }
+  const periodo={de:document.getElementById('camp-de')?.value||'',ate:document.getElementById('camp-ate')?.value||''};
+  if(!ehDia(periodo.de) || !ehDia(periodo.ate)){ showToast('⚠️ Escolha as datas do último pedido','tok-err'); return; }
+  if(periodo.de>periodo.ate){ showToast('⚠️ A data "de" é depois da data "até"','tok-err'); return; }
   const umaPorPedido=!!document.getElementById('camp-umavez')?.checked;
   const alvo=filtrarClientesCampanha();
   if(!alvo.length){ showToast('⚠️ Nenhum cliente nesse filtro','tok-err'); return; }
@@ -4152,7 +4186,7 @@ async function gerarCampanha(){
     });
     await gravarEmLotes(ops);
     // A campanha por último: o atendente só a enxerga com todos os envios já gravados.
-    const campanha={nome,mes,umaPorPedido,minPedidos:minPed,minGasto,mensagem:msgTpl,gerarCupom,cupomPct:gerarCupom?pct:0,cupomValidadeDias:gerarCupom?valDias:0,totalClientes:alvo.length,criadoEm:hojeStr,ts:Date.now()};
+    const campanha={nome,periodo,umaPorPedido,minPedidos:minPed,minGasto,mensagem:msgTpl,gerarCupom,cupomPct:gerarCupom?pct:0,cupomValidadeDias:gerarCupom?valDias:0,totalClientes:alvo.length,criadoEm:hojeStr,ts:Date.now()};
     await campRef.set(peloBot?{...campanha,...campanhaBotInicial()}:campanha);
 
     fecharFormCampanha();
@@ -4244,6 +4278,8 @@ function comandoCampanha(id,cmd){
     .catch(e=>{ console.error('comandoCampanha:',e); showToast('❌ Não consegui mudar a campanha','tok-err'); });
 }
 function renderCampanhas(){
+  // Formulário aberto: o lembrete de períodos e o aviso de sobreposição acompanham.
+  if(document.getElementById('camp-form')?.style.display==='block'){ renderPeriodosEnviados(); previewCampanha(); }
   const el=document.getElementById('camp-lista'); if(!el) return;
   if(!campanhas.length){ el.innerHTML=''; return; }
   el.innerHTML=`<div style="font-size:.7rem;color:var(--orange);text-transform:uppercase;letter-spacing:1px;margin:16px 0 8px">Campanhas</div>`+campanhas.map(c=>`
@@ -4252,7 +4288,7 @@ function renderCampanhas(){
         <div style="font-weight:700;font-size:.85rem;color:var(--cream)">📣 ${c.nome}</div>
         <div style="font-size:.66rem;color:var(--muted)">${c.criadoEm||''}</div>
       </div>
-      <div style="font-size:.68rem;color:var(--muted);margin-top:4px">${c.totalClientes||0} cliente(s)${c.gerarCupom?` · cupom ${c.cupomPct}% (${c.cupomValidadeDias}d)`:''}${c.cupomCodigo?` · cupom ${c.cupomCodigo}`:''}${/^\d{4}-\d{2}$/.test(c.mes||'')?` · último pedido em ${nomeMesCamp(c.mes)}`:''}${c.dias?` · parados ${c.dias}d+`:''}${c.minPedidos?` · ${c.minPedidos}+ pedidos`:''}${c.minGasto?` · gastou R$${c.minGasto}+`:''}</div>
+      <div style="font-size:.68rem;color:var(--muted);margin-top:4px">${c.totalClientes||0} cliente(s)${c.gerarCupom?` · cupom ${c.cupomPct}% (${c.cupomValidadeDias}d)`:''}${c.cupomCodigo?` · cupom ${c.cupomCodigo}`:''}${periodoDaCamp(c)?` · último pedido de ${periodoTexto(periodoDaCamp(c))}`:''}${c.dias?` · parados ${c.dias}d+`:''}${c.minPedidos?` · ${c.minPedidos}+ pedidos`:''}${c.minGasto?` · gastou R$${c.minGasto}+`:''}</div>
       ${progressoCampanhaHtml(c)}
     </div>`).join('');
 }

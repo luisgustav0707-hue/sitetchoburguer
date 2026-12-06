@@ -105,8 +105,24 @@ async function conectar() {
 
   // Removido no painel → desliga.
   const aoRemover = [];
-  ref.onSnapshot((d) => {
-    if (d.exists) return;
+  // Só desliga com o SERVIDOR confirmando que o doc sumiu. O SDK às vezes
+  // entrega um snapshot do cache local (metadata.fromCache) dizendo "não
+  // existe" — conexão lenta logo depois de parear. Antes isso derrubava o
+  // atendente no meio da abertura do WhatsApp ("Navigating frame was
+  // detached") e o INICIAR.bat não reiniciava (saída 3 = removido).
+  let removido = false;
+  ref.onSnapshot(async (d) => {
+    if (d.exists || removido) return;
+    if (d.metadata && d.metadata.fromCache) return;
+    try {
+      const s = await ref.get({ source: 'server' });
+      if (s.exists) return;
+    } catch (e) {
+      console.warn('[painel] não confirmei se este PC foi removido:', e.message);
+      return;
+    }
+    if (removido) return;
+    removido = true;
     console.log('\n⚠️  Este computador foi removido no painel. Desligando o atendente.');
     esquecerPareamento();
     aoRemover.forEach((fn) => { try { fn(); } catch (e) {} });

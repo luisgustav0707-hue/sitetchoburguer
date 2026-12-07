@@ -278,6 +278,7 @@ async function caso(nome, fn) {
           _id: id,
           onSnapshot: (cb) => { opCb = cb; cb({ exists: false }); return () => {}; },
           get: async () => ({ exists: !!docs[id], data: () => docs[id] }),
+          update: async (campos) => { res[id] = { ...res[id], ...campos }; },
         }),
         where: () => ({ onSnapshot: (cb) => { ouvinte = cb; return () => {}; } }),
       }),
@@ -286,12 +287,17 @@ async function caso(nome, fn) {
         update: (ref, campos) => { docs[ref._id] = { ...docs[ref._id], ...campos }; },
       }),
     };
-    const env = [], pausados = [];
-    let conectado = false;
+    const env = [], pausados = [], res = {};
+    let conectado = false, falhas = 0;
     const av = AV.iniciarAvisos({
       db: fdb, FieldValue: { serverTimestamp: () => 'TS' }, pronto: () => conectado, log: () => {},
-      resolverChat: async (n) => `${n}@c.us`,
-      enviar: async (chat, txt) => { env.push([chat, txt]); },
+      esperaErroMs: 1, conferirMs: 5,
+      resolverChat: async (n) => (n === '5531911112222' ? null : `${n}@c.us`),
+      enviar: async (chat, txt) => {
+        if (falhas > 0) { falhas--; throw new Error('Evaluation failed'); }
+        env.push([chat, txt]); return { ack: 2 };
+      },
+      conferir: async (m) => m.ack,
       aoCancelar: async (chat) => { pausados.push(chat); },
     });
     const mudar = async (id, campos) => {
@@ -337,6 +343,20 @@ async function caso(nome, fn) {
     await mudar('r', { status: 'finalizado', horaFim: '21:40', hora: ts(agora) });
     await mudar('b', { num: '#7', tel: '31944443333', tipo: 'retirada', origem: 'manual', status: 'finalizado', hora: ts(agora) });
     assert.strictEqual(env.length, 6, 'repetido e balcão retroativo não avisam');
+    // Resultado gravado no pedido (pra saber de longe se saiu).
+    assert.strictEqual(res.a['avisosWa.aceitoRes'], 'enviado');
+    assert.strictEqual(res.a['avisosWa.aceitoAck'], 2, 'confere a entrega depois');
+    // Falhou 1x: tenta de novo e manda. Falhou 2x: grava o erro.
+    falhas = 1;
+    await mudar('f', { num: '#8', tel: '31933332222', tipo: 'retirada', origem: 'site', status: 'pronto', hora: ts(agora) });
+    assert.strictEqual(env.length, 7);
+    assert.strictEqual(res.f['avisosWa.prontoRes'], 'enviado');
+    falhas = 2;
+    await mudar('g', { num: '#9', tel: '31922221111', tipo: 'retirada', origem: 'site', status: 'pronto', hora: ts(agora) });
+    assert.strictEqual(env.length, 7);
+    assert.match(res.g['avisosWa.prontoRes'], /^erro: Evaluation failed/);
+    await mudar('s', { num: '#10', tel: '31911112222', tipo: 'retirada', origem: 'site', status: 'pronto', hora: ts(agora) });
+    assert.strictEqual(res.s['avisosWa.prontoRes'], 'sem WhatsApp');
   });
 
   await caso('texto do cardápio pra IA: sem esgotados e sem sabor fora do painel', async () => {

@@ -103,13 +103,10 @@ async function enviarImagem(chatId, base64, legenda, { mime = 'image/png', nome 
 
 // Aviso de status (avisos.js): o cliente pode nunca ter conversado com a
 // loja, então não depende do chat existir nem simula "digitando".
+// O erro sobe: avisos.js tenta de novo e grava o resultado no pedido.
 async function enviarAviso(chatId, texto) {
-  try {
-    marcarDoBot(chatId, texto);
-    await client.sendMessage(chatId, texto);
-  } catch (e) {
-    console.error(`[whatsapp] erro ao enviar aviso: ${e.message}`);
-  }
+  marcarDoBot(chatId, texto);
+  return client.sendMessage(chatId, texto);
 }
 // Promoção de campanha (campanhas.js): sem "digitando" e o erro sobe, pra
 // campanha marcar aquele cliente como falhou.
@@ -369,6 +366,7 @@ async function main() {
     pronto: () => whatsappPronto,
     enviar: enviarAviso,
     resolverChat: async (numero) => { const w = await client.getNumberId(numero); return w ? w._serialized : null; },
+    conferir: async (msg) => { const m = await client.getMessageById(msg.id._serialized); return m ? m.ack : msg.ack; },
     // Cancelado: pausa o bot na conversa (pelo número e pelo @lid, que é como
     // a resposta do cliente pode chegar) e marca como não lida.
     aoCancelar: async (chatId, p) => {

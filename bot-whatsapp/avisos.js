@@ -50,6 +50,16 @@ function eventoDo(p) {
   return 'aceito';   // prep, pronto (delivery) ou etapa personalizada
 }
 
+const espera = (ms) => new Promise((r) => setTimeout(r, ms));
+// Chamada ao WhatsApp Web que não volta nunca não pode travar os avisos.
+function comLimite(promessa, ms, oque) {
+  let t;
+  const limite = new Promise((_, rej) => {
+    t = setTimeout(() => { const e = new Error(`${oque}: sem resposta em ${Math.round(ms / 1000)} s`); e.tempoEsgotado = true; rej(e); }, ms);
+  });
+  return Promise.race([Promise.resolve(promessa), limite]).finally(() => clearTimeout(t));
+}
+
 function primeiroNome(nome) {
   const n = String(nome || '').trim().split(/\s+/)[0] || '';
   return n ? n.charAt(0).toUpperCase() + n.slice(1).toLowerCase() : '';
@@ -93,7 +103,9 @@ function lerConfig(op) {
 // db/FieldValue: Firebase compat. resolverChat(numero) → chatId ou null.
 // enviar(chatId, texto). pronto() → true quando o WhatsApp está conectado.
 // aoCancelar(chatId, pedido): depois do aviso de cancelamento (pausa o bot).
-function iniciarAvisos({ db, FieldValue, resolverChat, enviar, pronto, aoCancelar, log = console.log }) {
+// conferir(msg) → ack do WhatsApp (0 relógio, 1 enviado, 2 entregue, 3 lido).
+function iniciarAvisos({ db, FieldValue, resolverChat, enviar, pronto, aoCancelar, conferir, log = console.log,
+  limiteMs = 60000, esperaErroMs = 20000, conferirMs = 60000 }) {
   let config = lerConfig(null);
   db.collection('config').doc('operacao').onSnapshot(
     (d) => { config = lerConfig(d.exists ? d.data() : null); },
@@ -142,11 +154,53 @@ function iniciarAvisos({ db, FieldValue, resolverChat, enviar, pronto, aoCancela
     }
     if (!ganhou) return;
 
-    const chatId = await resolverChat(numero).catch(() => null);
-    if (!chatId) { log(`📭 ${p.num || id}: ${numero} não tem WhatsApp — aviso "${ev}" não enviado`); return; }
-    await enviar(chatId, montarTexto(config[ev].texto, p));
+    // O resultado fica no próprio pedido (avisosWa.<evento>Res / <evento>Ack):
+    // dá pra saber de longe se o aviso saiu, sem olhar a janela do atendente.
+    const registrar = (campos) => {
+      const upd = {};
+      Object.entries(campos).forEach(([k, v]) => { upd[`avisosWa.${ev}${k}`] = v; });
+      return Promise.resolve().then(() => ref.update(upd)).catch((e) => console.warn(`[avisos] ${p.num || id}: resultado não gravado (${e.message})`));
+    };
+    const texto = montarTexto(config[ev].texto, p);
+    let chatId = null, msg = null, erro = null;
+    // 2 tentativas: o WhatsApp Web às vezes falha logo depois de conectar.
+    // Tempo esgotado não repete (pode ter saído e o cliente receberia 2x).
+    for (let tentativa = 1; tentativa <= 2; tentativa++) {
+      erro = null;
+      try {
+        chatId = await comLimite(resolverChat(numero), limiteMs, 'procurar o número');
+        if (!chatId) break;
+        msg = await comLimite(enviar(chatId, texto), limiteMs, 'enviar');
+        break;
+      } catch (e) {
+        erro = e;
+        if (e.tempoEsgotado || tentativa === 2) break;
+        await espera(esperaErroMs);
+      }
+    }
+    if (erro) {
+      console.error(`${p.num || id}: aviso "${ev}" NÃO enviado para ${numero} (${erro.message})`);
+      await registrar({ Res: `erro: ${String(erro.message).slice(0, 200)}` });
+      return;
+    }
+    if (!chatId) {
+      log(`📭 ${p.num || id}: ${numero} não tem WhatsApp — aviso "${ev}" não enviado`);
+      await registrar({ Res: 'sem WhatsApp' });
+      return;
+    }
     log(`📣 ${p.num || id}: aviso "${ev}" enviado para ${numero}`);
+    await registrar({ Res: 'enviado' });
     if (ev === 'cancelado' && aoCancelar) await Promise.resolve(aoCancelar(chatId, p)).catch(() => {});
+    // Confere depois se o WhatsApp entregou (0 = relógio, preso no celular da loja).
+    if (msg && conferir) {
+      setTimeout(() => {
+        Promise.resolve(conferir(msg)).then((ack) => {
+          if (ack === undefined || ack === null) return;
+          if (ack < 1) console.warn(`${p.num || id}: aviso "${ev}" ainda no relógio (não saiu do WhatsApp)`);
+          return registrar({ Ack: ack });
+        }).catch(() => {});
+      }, conferirMs).unref?.();
+    }
   }
 
   // Duas consultas: etapas (`hora`) e cancelamentos (`canceladoEm`) — um
